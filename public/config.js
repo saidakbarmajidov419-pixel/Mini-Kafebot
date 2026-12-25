@@ -1,0 +1,1 @@
+window.CAFE_API = "";
