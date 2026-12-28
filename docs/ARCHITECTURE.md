@@ -2,16 +2,16 @@
 
 ## Стек
 
-- Язык: Python 3.13, стандартная библиотека плюс `psycopg` и `cloudinary` для облака.
+- Язык: Python 3.13, стандартная библиотека плюс `psycopg`, `boto3` и `Pillow`.
 - Frontend: HTML, CSS и JavaScript в папке `public/`. Отдельного React или Node-приложения нет.
 - Backend: один процесс `server.py` на `http.server`.
 - Локальная база: SQLite, файл `data/cafe.db`.
-- Облачная база: PostgreSQL на Neon через `DATABASE_URL`.
+- Облачная база: PostgreSQL на Neon через `DATABASE_URL`. Проект `ancient-cloud-29973554`, база `neondb`.
 - Фото блюд в разработке: файлы `public/img/dishes/`.
-- Фото блюд в production: Cloudinary.
-- Бот: Telegram long poll в том же процессе, если задан `BOT_TOKEN`.
+- Фото блюд в production: Neon Object Storage, private bucket `uploads`.
+- Бот: Telegram long poll. Локально он стартует вместе с сервером, если задан `BOT_TOKEN`. В production бот стартует только при `RUN_BOT=1`, чтобы несколько экземпляров Railway не спорили за один токен.
 
-Стек не менялся. Django, React и отдельный Node-сервер не добавлялись.
+Стек приложения не менялся. Django, React и отдельный Node-сервер не добавлялись.
 
 ## Почему разделение безопасное
 
@@ -31,15 +31,14 @@ GitHub
 │   └── Frontend (public/)
 ├── Railway
 │   └── Backend API (server.py)
-├── Neon
-│   └── PostgreSQL
-└── Cloudinary
-    └── Фото блюд
+└── Neon
+    ├── PostgreSQL
+    └── Object Storage
 ```
 
-Пользователь открывает сайт на Vercel. Сайт отправляет HTTPS-запросы на Railway. Railway читает и пишет Neon. Загруженное фото блюда Railway отправляет в Cloudinary и сохраняет HTTPS-ссылку в Neon.
+Пользователь открывает сайт на Vercel. Сайт отправляет HTTPS-запросы на Railway. Railway читает и пишет Neon PostgreSQL. Загруженное фото блюда Railway обрабатывает и кладёт в Neon Object Storage. В базе остаются путь показа и object key.
 
-Frontend не подключается к Neon и не знает `CLOUDINARY_API_SECRET`.
+Frontend не подключается к Neon и не знает `AWS_SECRET_ACCESS_KEY`.
 
 ## Папки
 
@@ -47,10 +46,11 @@ Frontend не подключается к Neon и не знает `CLOUDINARY_AP
 - `server.py` — HTTP, CORS, `/health`, раздача статики для локального запуска.
 - `db.py` — правила кафе и SQL.
 - `store.py` — выбор SQLite или PostgreSQL.
-- `media.py` — локальные файлы или Cloudinary.
+- `media.py` — локальные файлы или Neon Object Storage.
+- `migrations/` — версионированная схема PostgreSQL.
 - `data/cafe.db` — локальные данные. В Git не попадает.
 - `docs/` — инструкции.
-- `scripts/` — сборка адреса API для Vercel и ручной перенос данных.
+- `scripts/` — проверка Neon, миграции, перенос данных и сборка адреса API для Vercel.
 
 ## Поток данных
 
@@ -60,13 +60,15 @@ Frontend не подключается к Neon и не знает `CLOUDINARY_AP
 4. Backend проверяет токен и роль.
 5. Данные пишутся в SQLite локально или в Neon в production.
 
-Авторизация построена на токене, не на cookie. Поэтому для разных доменов Vercel и Railway достаточно CORS и заголовка `Authorization`.
+Авторизация построена на токене, не на cookie. Поэтому для разных доменов Vercel и Railway достаточно CORS и заголовка `Authorization`. CSRF для cookie здесь не нужен. Токен лежит в `localStorage` браузера сотрудника. Это удобно для Mini App, но для полноценной коммерческой эксплуатации слабее серверной cookie-сессии: украденный токен действует до истечения срока, нет серверного списка устройств и нет отдельной защиты от XSS.
 
 ## Роли
 
 - Админ входит логином и паролем.
 - Пешхизмат, ошпаз и касир выбирают имя.
 - Ключи ролей в базе остаются `waiter`, `cook`, `cashier`.
+
+Админские и рабочие запросы проверяются на сервере. Сотрудник не может вызвать чужой раздел только потому, что кнопка есть в интерфейсе.
 
 ## Изображения
 
@@ -78,24 +80,27 @@ Frontend не подключается к Neon и не знает `CLOUDINARY_AP
 - `public/img/soup.jpg`
 - `public/img/tea.jpg`
 
-Динамические изображения — только фото блюд, которые админ загружает в меню. Аватаров, баннеров из кабинета и фото пользователей в проекте нет.
+Динамические изображения — только фото блюд, которые админ загружает в меню.
 
 Путь загрузки:
 
 ```text
 Админ выбирает файл
-→ браузер сжимает его в JPEG
+→ браузер отправляет data URL
 → POST/PATCH /api/admin/dishes
-→ backend проверяет тип и настоящие байты файла
-→ Cloudinary или локальная папка
-→ в dishes.photo сохраняется ссылка
-→ в dishes.photo_public_id сохраняется public_id Cloudinary
+→ backend проверяет настоящие байты файла
+→ Pillow уменьшает фото, сохраняет пропорции и пишет WebP
+→ Neon Object Storage или локальная папка
+→ в dishes.photo сохраняется путь показа
+→ в dishes.photo_public_id сохраняется object key
 ```
 
-Папка Cloudinary: `kafe-saidakbar/dishes`. Имя файла случайное, без имени сотрудника.
+Ключ объекта: `products/{id}/{случайный_код}.webp`. Подписанная ссылка в базу не записывается.
+
+Для private bucket выбран показ через `/api/media/...`. Backend отдаёт только ключ, который уже записан у блюда. Произвольный файл из bucket так открыть нельзя.
 
 ## База
 
-Схема создаётся при старте через `db.init()`. Отдельного Alembic нет. Повторный старт безопасен: таблицы создаются только если их ещё нет, недостающие колонки добавляются.
+Локальная SQLite по-прежнему создаётся при старте. PostgreSQL больше не создаётся неожиданно при импорте или старте сервера. Схему применяет `python scripts/migrate.py --apply` после проверки `--check`.
 
 Локально данные не удаляются. Файл `data/cafe.db` скрипты переноса не стирают.

@@ -32,6 +32,7 @@ const state = {
 
 let I18N = {};
 let seq = 0;
+let refreshing = false;
 
 function emptyCache() {
   return {
@@ -154,12 +155,8 @@ function apiUrl(path) {
 
 function dishPhoto(dish) {
   const photo = String((dish && dish.photo) || "");
-  if (/^https:\/\/res\.cloudinary\.com\//.test(photo)) {
-    if (photo.includes("/image/upload/") && !photo.includes("/image/upload/f_auto")) {
-      return photo.replace("/image/upload/", "/image/upload/f_auto,q_auto,c_limit,w_640/");
-    }
-    return photo;
-  }
+  if (/^https:\/\//.test(photo)) return photo;
+  if (/^\/api\/media\/products\/\d+\/[A-Za-z0-9._-]+\.webp$/.test(photo)) return apiUrl(photo);
   if (/^\/img\/(?:soup|tea)\.jpg$/.test(photo)) return photo;
   if (/^\/img\/dishes\/\d+\.(?:jpg|png|webp)$/.test(photo)) return apiUrl(photo);
   return "";
@@ -337,6 +334,7 @@ async function reloadCurrent() {
 
 async function refresh() {
   const ticket = ++seq;
+  refreshing = true;
   try {
     await reloadCurrent();
   } catch (err) {
@@ -346,6 +344,8 @@ async function refresh() {
       return;
     }
     state.error = (err.data && err.data.error) || "generic";
+  } finally {
+    if (ticket === seq) refreshing = false;
   }
   if (ticket !== seq) return;
   state.loading = false;
@@ -2002,7 +2002,7 @@ async function boot() {
     if (!state.me || state.busy || state.modal || state.guest || state.view === "receipt") return;
     if (!["waiter", "waiter-menu", "waiter-table", "waiter-order", "waiter-checks", "cook", "cook-purchases", "cashier", "cashier-expenses", "alerts"].includes(state.view)
       && !(state.me.role === "admin" && state.tab === "messages" && state.view === "admin")) return;
-    if (typing()) return;
+    if (typing() || refreshing) return;
     refresh();
   }, 4000);
 }

@@ -30,10 +30,17 @@ PORT = httpd.server_address[1]
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{PORT}"
 
-# 1x1 JPEG
-JPEG = base64.b64decode(
-    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
-)
+def make_jpeg():
+    from io import BytesIO
+    from PIL import Image
+
+    image = Image.new("RGB", (32, 24), (160, 50, 40))
+    out = BytesIO()
+    image.save(out, format="JPEG", quality=90)
+    return out.getvalue()
+
+
+JPEG = make_jpeg()
 
 
 def call(method, path, body=None, token=None, origin=None):
@@ -89,7 +96,7 @@ def main():
     if status != 400 or bad.get("error") != "photo_invalid":
         raise SystemExit(("bad photo", status, bad))
 
-    huge = b"\xff\xd8\xff" + b"a" * 900_000
+    huge = b"\xff\xd8\xff" + b"a" * 5_242_880
     status, big, _ = call("POST", "/api/admin/dishes", {
         "name_tg": "Ош", "section_tg": "Хӯрок", "price": 10,
         "photo": "data:image/jpeg;base64," + base64.b64encode(huge).decode(),
@@ -112,6 +119,10 @@ def main():
     config = (ROOT / "public" / "config.js").read_text(encoding="utf-8")
     if "CLOUDINARY_API_SECRET" in frontend or "CLOUDINARY_API_SECRET" in config:
         raise SystemExit("secret leaked to frontend")
+    if "AWS_SECRET_ACCESS_KEY" in frontend or "AWS_SECRET_ACCESS_KEY" in config:
+        raise SystemExit("storage secret leaked to frontend")
+    if "cloudinary" in frontend.lower():
+        raise SystemExit("cloudinary remains in frontend")
     if "http://localhost:8000" in frontend or "http://127.0.0.1:8000" in frontend:
         raise SystemExit("hardcoded api host")
     print("OK")

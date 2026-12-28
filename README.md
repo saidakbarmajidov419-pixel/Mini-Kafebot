@@ -9,7 +9,7 @@
 - Frontend: HTML, CSS, JavaScript в `public/`
 - Backend: Python `server.py`
 - Локальная база: SQLite
-- Публикация: Vercel, Railway, Neon PostgreSQL, Cloudinary
+- Публикация: Vercel, Railway, Neon PostgreSQL, Neon Object Storage
 
 ## Локальный запуск
 
@@ -21,7 +21,7 @@ py -3 server.py
 
 Скопируйте `.env.example` в `.env` и задайте свой пароль админа. Первый локальный запуск без `.env` создаёт файл сам.
 
-Пока `DATABASE_URL` пустой, используется `data/cafe.db`. Пока `MEDIA_STORAGE=local`, фото блюд пишутся в `public/img/dishes/`.
+Локальный запуск использует `data/cafe.db`, даже если `neon env pull` уже записал `DATABASE_URL` в `.env`. Neon открывается только при `APP_ENV=production` или `CAFE_USE_NEON=1`. Пока `MEDIA_STORAGE=local`, фото блюд пишутся в `public/img/dishes/`.
 
 ## Переменные
 
@@ -31,23 +31,38 @@ py -3 server.py
 - `frontend.env.example` — адрес API для Vercel
 
 Подробная таблица: `docs/ENVIRONMENT.md`.
+Хранилище фото: `docs/STORAGE.md`.
+
+## Схема Neon
+
+Сначала только проверка:
+
+```bash
+py -3 scripts/migrate.py --check
+```
+
+Применение миграций и перенос данных запускаются отдельно и только после подтверждения.
 
 ## Проверки
 
 ```bash
 py -3 tests/flow.py
 py -3 tests/deploy.py
+py -3 tests/storage.py
+py -3 scripts/check_neon.py
+py -3 scripts/check_storage.py
 ```
 
 ## Публикация
 
 Кратко:
 
-1. Отправить код в GitHub.
-2. Создать базу Neon и взять `DATABASE_URL`.
-3. Запустить backend на Railway.
-4. Подключить Cloudinary.
-5. Опубликовать `public/` на Vercel с `API_URL`.
+1. Проверить `.gitignore` и подготовить commit. Push только после подтверждения.
+2. Использовать существующий проект Neon `ancient-cloud-29973554` и взять `DATABASE_URL`.
+3. Использовать существующий private bucket `uploads`.
+4. Сначала проверить схему на тестовой ветке Neon.
+5. Запустить backend на Railway.
+6. Опубликовать `public/` на Vercel с `API_URL`.
 
 Полные шаги: `docs/DEPLOYMENT.md`.
 
@@ -55,4 +70,5 @@ py -3 tests/deploy.py
 
 - `docs/ARCHITECTURE.md`
 - `docs/ENVIRONMENT.md`
+- `docs/STORAGE.md`
 - `docs/TESTING.md`

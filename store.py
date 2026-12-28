@@ -30,10 +30,24 @@ def database_url():
     return (os.environ.get("DATABASE_URL") or "").strip()
 
 
+def app_env():
+    return (os.environ.get("APP_ENV") or "development").strip().lower()
+
+
 def using_postgres():
+    env = app_env()
+    url = database_url()
+    if env in ("production", "staging"):
+        if os.environ.get("CAFE_DB"):
+            raise RuntimeError("sqlite_fallback_blocked")
+        if not (url.startswith("postgres://") or url.startswith("postgresql://")):
+            raise RuntimeError("database_url_required")
+        return True
     if os.environ.get("CAFE_DB"):
         return False
-    url = database_url()
+    use_neon = (os.environ.get("CAFE_USE_NEON") or "").strip() == "1"
+    if env != "production" and not use_neon:
+        return False
     return url.startswith("postgres://") or url.startswith("postgresql://")
 
 
@@ -47,7 +61,12 @@ def _normalize_url(url):
 
 def open_connection():
     if using_postgres():
-        return PgConnection(_normalize_url(database_url()))
+        try:
+            return PgConnection(_normalize_url(database_url()))
+        except Exception as exc:
+            if app_env() in ("production", "staging"):
+                raise RuntimeError("postgres_unavailable") from exc
+            raise
     path = db_path()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
@@ -68,6 +87,21 @@ def adapt_sql(sql):
     return text, ignore
 
 
+class PgResult:
+    def __init__(self, conn, lastrowid):
+        self._conn = conn
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._conn.fetchone()
+
+    def fetchall(self):
+        return self._conn.fetchall()
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
 class PgConnection:
     def __init__(self, url):
         import psycopg
@@ -77,7 +111,7 @@ class PgConnection:
             url,
             row_factory=dict_row,
             connect_timeout=10,
-            options="-c statement_timeout=15000",
+            autocommit=False,
         )
         self._cur = None
         self.lastrowid = None
@@ -95,22 +129,23 @@ class PgConnection:
                 (info.group(1),),
             )
             self.lastrowid = None
-            return self
+            return PgResult(self, None)
         if text.upper().startswith("PRAGMA "):
             self._cur = self._conn.execute("SELECT 1 AS ok")
             self.lastrowid = None
-            return self
+            return PgResult(self, None)
         adapted, _ignore = adapt_sql(text)
         insert = re.match(r"INSERT\s+INTO\s+(\w+)", adapted, re.I)
         wants_id = bool(insert and insert.group(1) in ID_TABLES and "RETURNING" not in adapted.upper())
         if wants_id:
             adapted += " RETURNING id"
         self._cur = self._conn.execute(adapted, params or ())
-        self.lastrowid = None
+        lastrowid = None
         if wants_id:
             row = self._cur.fetchone()
-            self.lastrowid = row["id"] if row else None
-        return self
+            lastrowid = row["id"] if row else None
+        self.lastrowid = lastrowid
+        return PgResult(self, lastrowid)
 
     def executescript(self, script):
         script = script.replace(

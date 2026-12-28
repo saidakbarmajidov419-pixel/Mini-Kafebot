@@ -130,7 +130,8 @@ CREATE TABLE IF NOT EXISTS receipts (
   language TEXT NOT NULL CHECK (language IN ('tg','ru','en')),
   paid INTEGER NOT NULL DEFAULT 0 CHECK (paid IN (0,1)),
   created_at TEXT NOT NULL,
-  paid_at TEXT
+  paid_at TEXT,
+  released INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS salary_payments (
   id INTEGER PRIMARY KEY,
@@ -192,41 +193,63 @@ CREATE INDEX IF NOT EXISTS idx_expenses_staff ON expenses(staff_id, id);
 """
 
 
+def postgres_schema_ready(conn):
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c
+        FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'dishes'
+        """
+    ).fetchone()
+    return bool(row and row["c"])
+
+
 def init():
     with connect() as conn:
         if using_postgres():
-            conn.execute("SELECT pg_advisory_lock(872314)")
-        try:
-            if not using_postgres():
-                conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(SCHEMA)
-            conn.execute(
-                "INSERT OR IGNORE INTO cafe(id, name_tg, name_ru, name_en) VALUES (1, 'Кафе', 'Кафе', 'Cafe')"
-            )
-            conn.execute("INSERT OR IGNORE INTO counters(name, value) VALUES ('order', 1000)")
-            conn.execute("INSERT OR IGNORE INTO counters(name, value) VALUES ('receipt', 0)")
-            columns = {row["name"] for row in conn.execute("PRAGMA table_info(dishes)")}
-            if "photo" not in columns:
-                conn.execute("ALTER TABLE dishes ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
-            if "photo_public_id" not in columns:
-                conn.execute("ALTER TABLE dishes ADD COLUMN photo_public_id TEXT NOT NULL DEFAULT ''")
-            receipt_columns = {row["name"] for row in conn.execute("PRAGMA table_info(receipts)")}
-            if "released" not in receipt_columns:
-                conn.execute("ALTER TABLE receipts ADD COLUMN released INTEGER NOT NULL DEFAULT 1")
+            if not postgres_schema_ready(conn):
+                raise SystemExit(
+                    "PostgreSQL schema is missing. Run python scripts/migrate.py --check, "
+                    "then apply migrations only after confirmation."
+                )
+            _seed_defaults(conn)
             _fill_known_photos(conn)
-        finally:
-            if using_postgres():
-                conn.execute("SELECT pg_advisory_unlock(872314)")
-        count = conn.execute("SELECT COUNT(*) AS c FROM admins").fetchone()["c"]
-        if count == 0:
-            login = (os.environ.get("ADMIN_LOGIN") or "admin").strip() or "admin"
-            password = os.environ.get("ADMIN_PASSWORD") or ""
-            if len(password) < 4:
-                raise SystemExit("ADMIN_PASSWORD is missing. Set it in .env")
-            conn.execute(
-                "INSERT INTO admins(login, password_hash, language, created_at) VALUES (?,?, 'tg', ?)",
-                (login, hash_password(password), i18n.now_iso()),
-            )
+            _ensure_admin(conn)
+            return
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(SCHEMA)
+        _seed_defaults(conn)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(dishes)")}
+        if "photo" not in columns:
+            conn.execute("ALTER TABLE dishes ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+        if "photo_public_id" not in columns:
+            conn.execute("ALTER TABLE dishes ADD COLUMN photo_public_id TEXT NOT NULL DEFAULT ''")
+        receipt_columns = {row["name"] for row in conn.execute("PRAGMA table_info(receipts)")}
+        if "released" not in receipt_columns:
+            conn.execute("ALTER TABLE receipts ADD COLUMN released INTEGER NOT NULL DEFAULT 1")
+        _fill_known_photos(conn)
+        _ensure_admin(conn)
+
+
+def _seed_defaults(conn):
+    conn.execute(
+        "INSERT OR IGNORE INTO cafe(id, name_tg, name_ru, name_en) VALUES (1, 'Кафе', 'Кафе', 'Cafe')"
+    )
+    conn.execute("INSERT OR IGNORE INTO counters(name, value) VALUES ('order', 1000)")
+    conn.execute("INSERT OR IGNORE INTO counters(name, value) VALUES ('receipt', 0)")
+
+
+def _ensure_admin(conn):
+    count = conn.execute("SELECT COUNT(*) AS c FROM admins").fetchone()["c"]
+    if count == 0:
+        login = (os.environ.get("ADMIN_LOGIN") or "admin").strip() or "admin"
+        password = os.environ.get("ADMIN_PASSWORD") or ""
+        if len(password) < 4:
+            raise SystemExit("ADMIN_PASSWORD is missing. Set it in .env")
+        conn.execute(
+            "INSERT INTO admins(login, password_hash, language, created_at) VALUES (?,?, 'tg', ?)",
+            (login, hash_password(password), i18n.now_iso()),
+        )
 
 
 def hash_password(password):
@@ -345,8 +368,15 @@ def label_key(label):
 
 
 def _next(conn, name):
+    table = "orders" if name == "order" else "receipts"
     conn.execute("UPDATE counters SET value = value + 1 WHERE name=?", (name,))
-    return int(conn.execute("SELECT value FROM counters WHERE name=?", (name,)).fetchone()["value"])
+    value = int(conn.execute("SELECT value FROM counters WHERE name=?", (name,)).fetchone()["value"])
+    row = conn.execute(f"SELECT MAX(id) AS m FROM {table}").fetchone()
+    max_id = int(row["m"] or 0)
+    if value <= max_id:
+        value = max_id + 1
+        conn.execute("UPDATE counters SET value=? WHERE name=?", (value, name))
+    return value
 
 
 def _session(conn, kind, user_id):
@@ -661,7 +691,7 @@ def _decode_dish_photo(photo):
         raw = base64.b64decode("".join(match.group(2).split()), validate=True)
     except (ValueError, TypeError):
         raise ApiError("photo_invalid")
-    if len(raw) < 32 or len(raw) > 900_000:
+    if len(raw) < 32 or len(raw) > media.photo_max_bytes():
         raise ApiError("photo_big")
     kind = match.group(1)
     if kind in ("jpeg", "jpg") and not raw.startswith(b"\xff\xd8\xff"):
@@ -683,12 +713,16 @@ def _store_dish_photo(dish_id, photo, current_photo="", current_public_id=""):
     kept = re.fullmatch(r"/img/(?:soup|tea)\.jpg|/img/dishes/\d+\.(?:jpg|png|webp)", photo)
     if kept:
         return photo, current_public_id if photo == current_photo else "", False
-    if photo == current_photo and photo.startswith("https://res.cloudinary.com/"):
+    if photo == current_photo and (
+        photo.startswith("https://") or photo.startswith("/api/media/")
+    ):
         return photo, current_public_id, False
     decoded = _decode_dish_photo(photo)
     raw, ext = decoded
     try:
         url, public_id = media.store_bytes(dish_id, raw, ext)
+    except ValueError:
+        raise ApiError("photo_invalid")
     except Exception:
         raise ApiError("photo_store", 502)
     return url, public_id, True
@@ -1026,7 +1060,12 @@ def _save_dish(conn, dish_id, name_tg, name_ru, name_en, section_tg, section_ru,
                 media.delete_stored(stored_id, stored_url)
             raise
         if current_public_id and current_public_id != stored_id:
-            media.delete_stored(current_public_id, current_photo)
+            used = conn.execute(
+                "SELECT COUNT(*) AS c FROM dishes WHERE photo_public_id=? AND id<>?",
+                (current_public_id, dish_id),
+            ).fetchone()["c"]
+            if used == 0:
+                media.delete_stored(current_public_id, current_photo)
         elif current_photo.startswith("/img/dishes/") and current_photo != stored_url:
             media.delete_stored("", current_photo)
     else:

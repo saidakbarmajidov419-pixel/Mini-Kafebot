@@ -1,30 +1,54 @@
 # Проверки
 
-Облачные кабинеты Vercel, Railway, Neon и Cloudinary в этой подготовке не открывались.
+Секреты и строки подключения в этот файл не записываются.
 
-## Что запускалось
+## Команды
 
-| Проверка | Команда | Результат |
+```bash
+py -3 -m py_compile server.py db.py store.py media.py tg.py i18n.py
+py -3 tests/flow.py
+py -3 tests/deploy.py
+py -3 tests/storage.py
+py -3 scripts/check_neon.py
+py -3 scripts/check_storage.py
+py -3 scripts/migrate.py --check
+py -3 scripts/migrate_sqlite_to_postgres.py --dry-run
+py -3 scripts/test_storage_roundtrip.py
+```
+
+`scripts/test_storage_roundtrip.py` без `CONFIRM_STORAGE_TEST=yes` ничего не загружает.
+
+## Что проверять перед публикацией
+
+| Проверка | Ожидание |
+|---|---|
+| Синтаксис Python | файлы компилируются |
+| Локальный сценарий кафе | `tests/flow.py` печатает OK |
+| Health, CORS, фото | `tests/deploy.py` печатает OK |
+| Подготовка изображения | `tests/storage.py` печатает OK |
+| PostgreSQL | `SELECT 1` возвращает 1 |
+| Миграции | `--check` показывает таблицы и ничего не создаёт |
+| SQLite | dry-run не меняет `data/cafe.db` |
+| Storage | `check_storage.py` подключается без печати ключей |
+| Frontend | в `public/` нет секретов и нет жёсткого localhost API |
+| Git | `.env` и `data/cafe.db` не отслеживаются |
+
+## Результат текущей подготовки
+
+| Проверка | Статус | Комментарий |
 |---|---|---|
-| Синтаксис Python | `py -3 -m py_compile server.py db.py store.py media.py tg.py i18n.py` | PASS |
-| Старый сценарий кафе | `py -3 tests/flow.py` | PASS |
-| Health, CORS, фото, секреты frontend | `py -3 tests/deploy.py` | PASS |
-| Локальный `/health` | запрос к `http://127.0.0.1:3000/health` | PASS, `{"status": "ok"}` |
-| Локальный экран входа и меню | браузер, `http://127.0.0.1:3000/` | PASS |
-| Синтаксис frontend через Node | `node --check public/app.js` | NOT RUN, Node.js на этом компьютере не найден |
-| Сборка Vercel | `node scripts/vercel-build.js` | NOT RUN, Node.js на этом компьютере не найден |
-| Подключение Neon | реальный `DATABASE_URL` | NOT RUN |
-| Загрузка в Cloudinary | реальные ключи Cloudinary | NOT RUN |
-| Публикация Vercel и Railway | кабинеты сервисов | NOT RUN |
+| Синтаксис Python | PASS | файлы компилируются |
+| `tests/flow.py` | PASS | OK |
+| `tests/deploy.py` | PASS | health, CORS, фото |
+| `tests/storage.py` | PASS | WebP и mock upload |
+| PostgreSQL `SELECT 1` | PASS | база `neondb`, версия 18.7 |
+| Таблицы Neon | PASS | таблиц пока нет |
+| `scripts/migrate.py --check` | PASS | `001_initial` pending, изменений нет |
+| Dry-run SQLite | PASS | 316 строк, файл открыт только для чтения |
+| Storage connect | PASS | bucket `uploads`, объектов 0 |
+| Тестовая загрузка в bucket | NOT RUN | нет подтверждения на запись |
+| Production-миграции | NOT RUN | нужно подтверждение |
+| Перенос данных | NOT RUN | нужно подтверждение |
+| Vercel и Railway | NOT RUN | деплой не выполнялся |
 
-Тесты используют временную SQLite и не пишут фото в `public/img/dishes/`.
-
-Локальная база `data/cafe.db` не очищалась. В ней 3 блюда, загруженных файлов `/img/dishes/` у них нет. Статические фото чая и супа на меню открылись.
-
-## Что требует ваших аккаунтов
-
-- публикация Vercel;
-- публикация Railway;
-- подключение Neon;
-- загрузка фото в Cloudinary;
-- вход в Mini App по публичному HTTPS-адресу.
+Production-миграции, перенос данных, запись в bucket, commit, push и деплой в этот список успешных проверок не входят, пока нет отдельного подтверждения.

@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+.env.staging
 
 маълумот.txt
 
@@ -18,11 +19,16 @@ build/
 
 *.log
 *.sqlite3
+*.sqlite
 *.db
 data/
+data/*.db
+data/*.sqlite
+data/*.sqlite3
 
 coverage/
 .cache/
 .DS_Store
 
 public/img/dishes/
+.neon

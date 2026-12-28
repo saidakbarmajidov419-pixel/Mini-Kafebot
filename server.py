@@ -37,7 +37,7 @@ MIME = {
 }
 
 
-def load_env(path):
+def load_env(path, override=False):
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -45,19 +45,54 @@ def load_env(path):
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if override or key not in os.environ:
+            os.environ[key] = value
+
+
+def app_env():
+    return (os.environ.get("APP_ENV") or "development").strip().lower()
 
 
 def production():
-    return (os.environ.get("APP_ENV") or "").strip().lower() == "production"
+    return app_env() == "production"
+
+
+def staging():
+    return app_env() == "staging"
+
+
+def remote_db():
+    return production() or staging()
+
+
+def should_run_bot():
+    if not tg.bot_token():
+        return False
+    flag = (os.environ.get("RUN_BOT") or "").strip()
+    if flag == "0":
+        return False
+    if flag == "1":
+        return True
+    return not remote_db()
 
 
 def prepare():
-    env_path = ROOT / ".env"
-    if production():
-        load_env(env_path)
+    env_path = ROOT / (".env.staging" if staging() else ".env")
+    if remote_db():
+        load_env(env_path, override=staging())
+        if staging() and (os.environ.get("NEON_BRANCH") or "").strip().lower() != "staging":
+            raise SystemExit("Staging requires NEON_BRANCH=staging")
         if not (os.environ.get("DATABASE_URL") or "").strip():
-            raise SystemExit("DATABASE_URL is required in production")
+            raise SystemExit("DATABASE_URL is required for staging and production")
+        if os.environ.get("CAFE_DB"):
+            raise SystemExit("SQLite fallback is blocked for staging and production")
+        mode = (os.environ.get("MEDIA_STORAGE") or "neon").strip().lower()
+        if mode == "neon":
+            import media
+            if not media.neon_configured():
+                raise SystemExit("Neon Object Storage variables are required for staging and production")
     else:
         if not env_path.exists():
             env_path.write_text(DEFAULT_ENV, encoding="utf-8")
@@ -129,13 +164,15 @@ def dish_fields(body):
 
 
 def dispatch(method, path, query, body, user):
-    if method == "GET" and path in ("/api/health", "/health"):
+    if method == "GET" and path == "/health":
+        return 200, {"status": "ok"}
+    if method == "GET" and path in ("/api/health", "/ready"):
         try:
             with db.connect() as conn:
                 conn.execute("SELECT 1").fetchone()
         except Exception:
             raise db.ApiError("unavailable", 503)
-        if path == "/health":
+        if path == "/ready":
             return 200, {"status": "ok"}
         return 200, {"ok": True}
     if method == "GET" and path == "/api/i18n":
@@ -322,8 +359,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_cors()
                 self.end_headers()
                 return
-            if method == "GET" and path == "/health":
+            if method == "GET" and path in ("/health", "/ready"):
                 self.route_api(method, path, parse_qs(parsed.query))
+                return
+            if method == "GET" and path.startswith("/api/media/"):
+                self.route_media(path[len("/api/media/"):])
                 return
             if method == "GET" and path == "/api/speed":
                 try:
@@ -360,18 +400,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise db.ApiError("rate_limited", 429)
             if method == "POST" and path == "/api/logout":
                 db.logout(token)
-            user = None if path.startswith("/api/login") or path in ("/health", "/api/health") else db.user_from_token(token)
+            user = None if path.startswith("/api/login") or path in ("/health", "/ready", "/api/health") else db.user_from_token(token)
             status, payload = dispatch(method, path, query, body, user)
             self.send_json(status, payload)
         except db.ApiError as exc:
             self.send_json(exc.status, {"error": exc.code})
         except Exception:
-            traceback.print_exc()
+            if not remote_db():
+                traceback.print_exc()
             self.send_json(500, {"error": "generic"})
 
     def read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length < 0 or length > 2_500_000:
+        if length < 0 or length > 8_000_000:
             raise db.ApiError("bad_json")
         raw = self.rfile.read(length) if length else b""
         if not raw:
@@ -403,6 +444,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send_cors()
         self.end_headers()
         self.wfile.write(body)
+
+    def route_media(self, object_key):
+        import media
+
+        key = media._safe_key(object_key)
+        if not key:
+            self.send_error(404)
+            return
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM dishes WHERE photo_public_id=?",
+                (key,),
+            ).fetchone()
+        if not row:
+            self.send_error(404)
+            return
+        try:
+            data, content_type = media.read_object(key)
+        except Exception:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_cors()
+        self.end_headers()
+        self.wfile.write(data)
 
     def route_static(self, path):
         if path == "/favicon.ico":
@@ -483,7 +552,8 @@ def main():
     prepare()
     port = int(os.environ.get("PORT") or "3000")
     stop = threading.Event()
-    threading.Thread(target=bot_loop, args=(stop,), daemon=True).start()
+    if should_run_bot():
+        threading.Thread(target=bot_loop, args=(stop,), daemon=True).start()
     httpd = make_server("0.0.0.0", port)
 
     def stop_server(*_args):
