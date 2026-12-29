@@ -23,7 +23,7 @@ const state = {
   busy: false,
   initData: "",
   scrollReset: true,
-  theme: localStorage.getItem("cafe-theme") === "dark" ? "dark" : "light",
+  theme: "light",
   settings: false,
   more: false,
   loading: false,
@@ -458,15 +458,10 @@ function banners() {
 
 function settingsPanel() {
   const langs = [["tg", "Тоҷикӣ"], ["ru", "Русский"], ["en", "English"]];
-  const themeIcon = state.theme === "dark" ? "☀️" : "🌙";
-  const themeLabel = state.theme === "dark"
-    ? {tg: "Рушан", ru: "Светлая", en: "Light"}[state.lang] || "Рушан"
-    : {tg: "Торик", ru: "Тёмная", en: "Dark"}[state.lang] || "Торик";
   return `<button type="button" class="sheet-dim" data-action="settings" aria-label="close"></button>
   <div class="set-panel">
     <span class="grab"></span>
     ${langs.map(([id, name]) => `<button type="button" class="set-row ${state.lang === id ? "on" : ""}" data-lang="${id}">${name}</button>`).join("")}
-    <button type="button" class="set-row" data-action="theme">${themeIcon} ${themeLabel}</button>
   </div>`;
 }
 
@@ -475,7 +470,7 @@ function langSwitch() {
   const bell = state.me && state.me.role !== "admin"
     ? `<button type="button" class="mini" data-action="alerts" aria-label="${esc(t("notifications"))}">🔔${unread ? `<b>${unread}</b>` : ""}</button>`
     : "";
-  return `<div class="langs"><span class="${netClass()}">${esc(netLabel())}</span><div class="gear-wrap">
+  return `<div class="langs"><span class="${netClass()}">${netHtml()}</span><div class="gear-wrap">
     <button type="button" class="mini gear ${state.settings ? "on" : ""}" data-action="settings" aria-label="settings">⚙️</button>
     ${state.settings ? settingsPanel() : ""}
   </div>${bell}</div>`;
@@ -585,25 +580,38 @@ function loginDock() {
 
 function netClass() {
   if (!navigator.onLine) return "net off";
-  if (state.net != null && state.net < 2) return "net slow";
+  if (state.net != null && state.net < 250000) return "net slow";
   return "net";
 }
 
-function netLabel() {
+function netParts() {
   if (!navigator.onLine) {
     const text = t("net_offline");
-    if (text !== "net_offline") return text;
-    return {tg: "Бе интернет", ru: "Нет сети", en: "Offline"}[state.lang] || "Бе интернет";
+    if (text !== "net_offline") return {num: text, unit: ""};
+    return {num: {tg: "Бе интернет", ru: "Нет сети", en: "Offline"}[state.lang] || "Бе интернет", unit: ""};
   }
-  if (state.net == null) return "…";
-  const n = state.net >= 10 ? String(Math.round(state.net)) : state.net.toFixed(1);
-  return t("net_speed", {n});
+  if (state.net == null) return {num: "…", unit: ""};
+  const bytes = state.net;
+  if (bytes >= 1e6) {
+    const mb = bytes / 1e6;
+    const n = mb >= 10 ? String(Math.round(mb)) : mb.toFixed(1);
+    return {num: n, unit: "мб/с"};
+  }
+  const kb = bytes / 1e3;
+  const n = kb >= 10 ? String(Math.round(kb)) : kb.toFixed(1);
+  return {num: n, unit: "кб/с"};
+}
+
+function netHtml() {
+  const part = netParts();
+  if (!part.unit) return esc(part.num);
+  return `<b>${esc(part.num)}</b><small>${esc(part.unit)}</small>`;
 }
 
 function paintNet() {
   const node = document.querySelector(".net");
   if (!node) return;
-  node.textContent = netLabel();
+  node.innerHTML = netHtml();
   node.className = netClass();
 }
 
@@ -627,7 +635,7 @@ async function sampleUrl(url) {
     const buf = await res.arrayBuffer();
     const seconds = (performance.now() - started) / 1000;
     if (!buf.byteLength || seconds <= 0) throw new Error("net");
-    return {mbps: (buf.byteLength * 8) / seconds / 1e6, seconds};
+    return {bps: buf.byteLength / seconds, seconds};
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -645,7 +653,7 @@ async function measureSpeed() {
   try {
     let sample = null;
     const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
-    const faster = (a, b) => (a && b ? (a.mbps >= b.mbps ? a : b) : (a || b));
+    const faster = (a, b) => (a && b ? (a.bps >= b.bps ? a : b) : (a || b));
     if (!local) {
       try {
         const first = await sampleUrl("/api/speed?bytes=524288&r=" + Date.now());
@@ -671,10 +679,10 @@ async function measureSpeed() {
         sample = null;
       }
     }
-    if (sample) state.net = sample.mbps;
-    else if (linkDownlink()) state.net = linkDownlink();
+    if (sample) state.net = sample.bps;
+    else if (linkDownlink()) state.net = linkDownlink() * 1e6 / 8;
   } catch (err) {
-    if (linkDownlink()) state.net = linkDownlink();
+    if (linkDownlink()) state.net = linkDownlink() * 1e6 / 8;
   } finally {
     netBusy = false;
     paintNet();
@@ -770,7 +778,6 @@ function loginView() {
       <button type="button" class="tile" data-action="show-admin"><span class="mark">${esc(iconOf("role_admin"))}</span><span class="who"><strong>${esc(t("role_admin"))}</strong></span></button>
       <button type="button" class="tile" data-action="show-staff"><span class="mark">${esc(iconOf("role_staff"))}</span><span class="who"><strong>${esc(t("role_staff"))}</strong></span></button>
     </div>
-    <figure class="hero"><img src="/img/hero.jpg" alt=""></figure>
     ${loginDock()}
   </div>`;
 }
@@ -1441,11 +1448,6 @@ async function onClick(event) {
     refresh();
     return;
   }
-  if (action === "theme") {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
-    render();
-    return;
-  }
   if (action === "modal-no") {
     state.modal = null;
     render();
@@ -1722,15 +1724,15 @@ async function onClick(event) {
   }
 }
 
-function applyTheme(theme) {
-  state.theme = theme === "dark" ? "dark" : "light";
-  document.documentElement.dataset.theme = state.theme;
-  localStorage.setItem("cafe-theme", state.theme);
+function applyTheme() {
+  state.theme = "light";
+  delete document.documentElement.dataset.theme;
+  try { localStorage.removeItem("cafe-theme"); } catch (err) { /* ignore */ }
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#0e1726" : "#f4f9ff");
+  if (meta) meta.setAttribute("content", "#f4f9ff");
   const web = window.Telegram && window.Telegram.WebApp;
   if (web && web.setHeaderColor) {
-    try { web.setHeaderColor(state.theme === "dark" ? "#0e1726" : "#f4f9ff"); } catch (err) { /* ignore */ }
+    try { web.setHeaderColor("#f4f9ff"); } catch (err) { /* ignore */ }
   }
 }
 
@@ -1937,12 +1939,12 @@ function bindTelegram() {
   web.expand();
   if (web.disableVerticalSwipes) web.disableVerticalSwipes();
   if (web.onEvent) web.onEvent("viewportChanged", fitFrame);
-  try { web.setHeaderColor(state.theme === "dark" ? "#0e1726" : "#f4f9ff"); } catch (err) { /* desktop Telegram may ignore the color */ }
+  try { web.setHeaderColor("#f4f9ff"); } catch (err) { /* desktop Telegram may ignore the color */ }
   state.initData = web.initData || "";
 }
 
 async function boot() {
-  applyTheme(state.theme);
+  applyTheme();
   fitFrame();
   window.addEventListener("resize", fitFrame);
   document.addEventListener("visibilitychange", () => {

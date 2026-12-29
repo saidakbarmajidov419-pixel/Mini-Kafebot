@@ -284,7 +284,7 @@ STRINGS = {
     "expense_saved": ("Хароҷот сабт шуд", "Расход записан", "Expense saved"),
     "no_expenses": ("Хароҷот нест", "Расходов нет", "No expenses"),
     "bills": ("Ҳисобҳо", "Счета", "Bills"),
-    "net_speed": ("{n} Мбит/с", "{n} Мбит/с", "{n} Mbps"),
+    "net_speed": ("{n}мб/с", "{n}мб/с", "{n}мб/с"),
     "net_offline": ("Бе интернет", "Нет сети", "Offline"),
     "table_saved": ("Стол сабт шуд", "Стол добавлен", "Table added"),
     "table_deleted": ("Стол нест шуд", "Стол удалён", "Table deleted"),
